@@ -3,7 +3,12 @@ name: DevSecOps
 on:
   push:
     branches: [main]
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      enforce_gate:
+        description: Fail the run when the product has active Critical findings
+        type: boolean
+        default: false
 
 env:
   IMAGE: jsv-app:${{ github.sha }}
@@ -153,3 +158,28 @@ jobs:
         with: { name: secrets-reports, path: reports/ }
       - if: always()
         run: docker run --rm -v "$PWD:/w" "$ALPINE_IMAGE" chown -R "$(id -u):$(id -g)" /w
+
+  gate:
+    needs: [sbom, sast, dast, sca, secrets]
+    runs-on: [self-hosted, Linux]
+    steps:
+      - name: Security gate (DefectDojo active findings)
+        env:
+          DD_URL: ${{ secrets.DD_URL }}
+          DD_API_KEY: ${{ secrets.DD_API_KEY }}
+          ENFORCE: ${{ inputs.enforce_gate || false }}
+        run: |
+          api() { curl -sS --fail-with-body -H "Authorization: Token $DD_API_KEY" "$DD_URL/api/v2/$1"; }
+          pid=$(api "products/?name=$(jq -rn --arg n "$DD_PRODUCT" '$n|@uri')" | jq -r '.results[0].id')
+          rows=""; crit=0
+          for s in Critical High Medium Low Info; do
+            n=$(api "findings/?product=$pid&active=true&severity=$s&limit=1" | jq .count)
+            rows+="| $s | $n |"$'\n'
+            [ "$s" = Critical ] && crit=$n
+          done
+          printf '### Security gate: active findings in DefectDojo product `%s`\n\n| Severity | Active |\n|---|---:|\n%s\nEnforced: %s (fails on any active Critical)\n' \
+            "$DD_PRODUCT" "$rows" "$ENFORCE" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$ENFORCE" = "true" ] && [ "$crit" -gt 0 ]; then
+            echo "::error::Security gate failed: $crit active Critical findings"
+            exit 1
+          fi
