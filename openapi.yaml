@@ -1,0 +1,25 @@
+openapi: 3.0.3
+info:
+  title: JSON Schema Validator
+  version: 1.0.0
+servers:
+  - url: http://jsv-app:8080
+paths:
+  /signup:
+    post:
+      summary: Sign up a person
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [firstName, lastName]
+              properties:
+                firstName: { type: string, example: John }
+                lastName:  { type: string, example: Doe }
+                age:       { type: integer, example: 25 }
+                email:     { type: string, example: john.doe@example.com }
+      responses:
+        "200": { description: Echoes the accepted body }
+        "400": { description: Validation errors }
