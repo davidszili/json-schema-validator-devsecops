@@ -1,8 +1,92 @@
 name: DevSecOps
-on: { workflow_dispatch: {} }
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+env:
+  IMAGE: jsv-app:${{ github.sha }}
+  DD_URL: ${{ secrets.DD_URL }}
+  DD_API_KEY: ${{ secrets.DD_API_KEY }}
+  DD_PRODUCT_TYPE: DevSecOps Capstone
+  DD_PRODUCT: json-schema-validator
+  DD_ENGAGEMENT: CI/CD pipeline
 jobs:
-  hello:
+  build:
     runs-on: [self-hosted, Linux]
     steps:
-      - run: docker version --format '{{.Server.Version}}' && curl -s -o /dev/null -w '%{http_code}\n' "$DD_URL/login"
-        env: { DD_URL: "${{ secrets.DD_URL }}" }
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t "$IMAGE" .
+  sbom:
+    needs: build
+    runs-on: [self-hosted, Linux]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate SBOM (Syft, CycloneDX)
+        run: |
+          mkdir -p reports
+          docker run --rm \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$PWD/reports:/out" \
+            anchore/syft:latest "$IMAGE" -o cyclonedx-json=/out/sbom.cdx.json
+      - name: Analyse SBOM (Grype)
+        run: |
+          docker run --rm -v "$PWD/reports:/out" \
+            anchore/grype:latest sbom:/out/sbom.cdx.json -o json --file /out/grype.json || true
+      - name: Import to DefectDojo
+        run: scripts/dd-import.sh "Anchore Grype" reports/grype.json "SBOM - Grype"
+      - uses: actions/upload-artifact@v4
+        with: { name: sbom-reports, path: reports/ }
+      - if: always()
+        run: docker run --rm -v "$PWD:/w" alpine chown -R "$(id -u):$(id -g)" /w
+  sast:
+    needs: build
+    runs-on: [self-hosted, Linux]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Semgrep
+        run: |
+          mkdir -p reports
+          docker run --rm -v "$PWD:/src" -w /src semgrep/semgrep \
+            semgrep scan --config p/default --config p/nodejs --config p/dockerfile \
+            --exclude reports --json --output reports/semgrep.json . || true
+      - name: Import to DefectDojo
+        run: scripts/dd-import.sh "Semgrep JSON Report" reports/semgrep.json "SAST - Semgrep"
+      - uses: actions/upload-artifact@v4
+        with: { name: sast-reports, path: reports/ }
+      - if: always()
+        run: docker run --rm -v "$PWD:/w" alpine chown -R "$(id -u):$(id -g)" /w
+  dast:
+    needs: build
+    runs-on: [self-hosted, Linux]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Start app on a private network
+        run: |
+          docker network create jsv-net 2>/dev/null || true
+          docker rm -f jsv-app 2>/dev/null || true
+          docker run -d --name jsv-app --network jsv-net "$IMAGE"
+          for i in $(seq 1 30); do
+            code=$(docker run --rm --network jsv-net curlimages/curl -s -o /dev/null -w '%{http_code}' \
+              -X POST -H 'Content-Type: application/json' \
+              -d '{"firstName":"John","lastName":"Doe"}' http://jsv-app:8080/signup || true)
+            [ "$code" = "200" ] && echo "app up" && break
+            sleep 2
+          done
+      - name: ZAP API scan
+        run: |
+          mkdir -p reports
+          chmod 777 "$PWD" reports
+          docker run --rm --network jsv-net -v "$PWD:/zap/wrk:rw" zaproxy/zap-stable \
+            zap-api-scan.py -t /zap/wrk/openapi.yaml -f openapi -O http://jsv-app:8080 \
+            -x zap.xml -r zap.html || true
+          mv zap.xml zap.html reports/
+      - name: Import to DefectDojo
+        run: scripts/dd-import.sh "ZAP Scan" reports/zap.xml "DAST - ZAP"
+      - uses: actions/upload-artifact@v4
+        with: { name: dast-reports, path: reports/ }
+      - name: Stop app
+        if: always()
+        run: docker rm -f jsv-app 2>/dev/null || true
+      - if: always()
+        run: docker run --rm -v "$PWD:/w" alpine chown -R "$(id -u):$(id -g)" /w
