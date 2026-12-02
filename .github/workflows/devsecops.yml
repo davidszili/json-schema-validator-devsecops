@@ -14,14 +14,14 @@ jobs:
   build:
     runs-on: [self-hosted, Linux]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Build image
         run: docker build -t "$IMAGE" .
   sbom:
     needs: build
     runs-on: [self-hosted, Linux]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Generate SBOM (Syft, CycloneDX)
         run: |
           mkdir -p reports
@@ -35,7 +35,7 @@ jobs:
             anchore/grype:latest sbom:/out/sbom.cdx.json -o json --file /out/grype.json || true
       - name: Import to DefectDojo
         run: scripts/dd-import.sh "Anchore Grype" reports/grype.json "SBOM - Grype"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with: { name: sbom-reports, path: reports/ }
       - if: always()
         run: docker run --rm -v "$PWD:/w" alpine chown -R "$(id -u):$(id -g)" /w
@@ -43,7 +43,7 @@ jobs:
     needs: build
     runs-on: [self-hosted, Linux]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Semgrep
         run: |
           mkdir -p reports
@@ -52,7 +52,7 @@ jobs:
             --exclude reports --json --output reports/semgrep.json . || true
       - name: Import to DefectDojo
         run: scripts/dd-import.sh "Semgrep JSON Report" reports/semgrep.json "SAST - Semgrep"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with: { name: sast-reports, path: reports/ }
       - if: always()
         run: docker run --rm -v "$PWD:/w" alpine chown -R "$(id -u):$(id -g)" /w
@@ -60,7 +60,7 @@ jobs:
     needs: build
     runs-on: [self-hosted, Linux]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Start app on a private network
         run: |
           docker network create jsv-net 2>/dev/null || true
@@ -83,10 +83,46 @@ jobs:
           mv zap.xml zap.html reports/
       - name: Import to DefectDojo
         run: scripts/dd-import.sh "ZAP Scan" reports/zap.xml "DAST - ZAP"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with: { name: dast-reports, path: reports/ }
       - name: Stop app
         if: always()
         run: docker rm -f jsv-app 2>/dev/null || true
+      - if: always()
+        run: docker run --rm -v "$PWD:/w" alpine chown -R "$(id -u):$(id -g)" /w
+
+  sca:
+    needs: build
+    runs-on: [self-hosted, Linux]
+    steps:
+      - uses: actions/checkout@v5
+      - name: npm audit (generated lockfile)
+        run: |
+          mkdir -p reports
+          docker run --rm -v "$PWD:/app" -w /app node:20 sh -c \
+            "npm install --package-lock-only --ignore-scripts && npm audit --json > reports/npm-audit.json" || true
+      - name: Import to DefectDojo
+        run: scripts/dd-import.sh "NPM Audit v7+ Scan" reports/npm-audit.json "SCA - npm audit"
+      - uses: actions/upload-artifact@v5
+        with: { name: sca-reports, path: reports/ }
+      - if: always()
+        run: docker run --rm -v "$PWD:/w" alpine chown -R "$(id -u):$(id -g)" /w
+
+  secrets:
+    runs-on: [self-hosted, Linux]
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - name: Gitleaks
+        run: |
+          mkdir -p reports
+          docker run --rm -v "$PWD:/repo" \
+            -e GIT_CONFIG_PARAMETERS="'safe.directory=*'" \
+            ghcr.io/gitleaks/gitleaks:latest \
+            git /repo --report-format json --report-path /repo/reports/gitleaks.json || true
+      - name: Import to DefectDojo
+        run: scripts/dd-import.sh "Gitleaks Scan" reports/gitleaks.json "Secrets - Gitleaks"
+      - uses: actions/upload-artifact@v5
+        with: { name: secrets-reports, path: reports/ }
       - if: always()
         run: docker run --rm -v "$PWD:/w" alpine chown -R "$(id -u):$(id -g)" /w
