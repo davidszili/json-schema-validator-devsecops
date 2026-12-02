@@ -1,0 +1,8 @@
+name: DevSecOps
+on: { workflow_dispatch: {} }
+jobs:
+  hello:
+    runs-on: [self-hosted, Linux]
+    steps:
+      - run: docker version --format '{{.Server.Version}}' && curl -s -o /dev/null -w '%{http_code}\n' "$DD_URL/login"
+        env: { DD_URL: "${{ secrets.DD_URL }}" }
